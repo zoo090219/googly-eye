@@ -308,14 +308,24 @@ async function runAI(){
 }
 
 // --- 올린 버전: 브라우저 안 OWL-ViT로 얼굴을 먼저 찾고, 얼굴을 확대해 눈 찾기
-const TJS = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
-let owl = null, owlBusy = false;
+const TJS = ['https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js',
+             'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js'];
+let owl = null, owlBusy = false, TT = null, owlStage = '';
 async function getOwl(){
   if (owl) return owl;
-  const T = await import(TJS);
+  let lastErr = null;
+  for (const src of TJS) {
+    try {
+      owlStage = '라이브러리 받기'; const T = await import(src);
+      owlStage = '모델 받기'; owl = await makeOwl(T); TT = T; return owl;
+    } catch (e) { lastErr = e; owl = null; }
+  }
+  throw lastErr;
+}
+async function makeOwl(T){
   const seen = {};
-  owl = await T.pipeline('zero-shot-object-detection', 'Xenova/owlvit-base-patch32', {
-    dtype: 'q8',
+  return await T.pipeline('zero-shot-object-detection', 'Xenova/owlvit-base-patch32', {
+    dtype: 'q8', device: 'wasm',
     progress_callback: p => {
       if (p.status !== 'progress' || !p.total) return;
       seen[p.file] = [p.loaded, p.total];
@@ -323,7 +333,6 @@ async function getOwl(){
       say(`동물 눈 찾기 모델을 받는 중… ${Math.round(a / 1e6)} / ${Math.round(b / 1e6)} MB (처음 한 번만 받아요)`);
     }
   });
-  return owl;
 }
 function iou(a, b){
   const x1 = Math.max(a.xmin, b.xmin), y1 = Math.max(a.ymin, b.ymin), x2 = Math.min(a.xmax, b.xmax), y2 = Math.min(a.ymax, b.ymax);
@@ -333,8 +342,9 @@ function iou(a, b){
 }
 function nms(list, t){ const k = []; for (const o of list) if (k.every(q => iou(q.box, o.box) < t)) k.push(o); return k; }
 async function detectIn(det, q, labels, thr){
-  const url = URL.createObjectURL(await toBlob(q.c));
-  try { return await det(url, labels, { threshold: thr, percentage: true }); } finally { URL.revokeObjectURL(url); }
+  owlStage = '눈 찾기';
+  const raw = await TT.RawImage.fromBlob(await toBlob(q.c));
+  return await det(raw, labels, { threshold: thr, percentage: true });
 }
 // 얼굴 안의 눈 후보 중 가장 그럴듯한 한 쌍(또는 하나) 고르기. 좌표는 0~1 (얼굴 상자 기준)
 function pickPair(c){
@@ -384,7 +394,8 @@ async function runLocal(){
     if (found.length) { eyes = found.map(refine); sel = -1; say(`눈 ${found.length}개를 찾았어요. 어긋나면 끌어서 맞추고, 남는 눈은 선택해서 지워주세요.`); }
     else { say('눈을 찾지 못했어요. ‘눈 추가’를 누르고 눈 위치를 직접 눌러주세요.'); setAdd(true); }
   } catch (err) {
-    say('동물 눈 찾기 모델을 불러오지 못했어요(인터넷 연결이나 이 창의 제한 때문일 수 있어요). ‘눈 추가’로 직접 붙여주세요.'); setAdd(true);
+    const why = String((err && (err.message || err)) || '').slice(0, 140);
+    st.textContent = `동물 눈 찾기 실패 — 단계: ${owlStage || '?'} / 오류: ${why || '알 수 없음'}. ‘눈 추가’로 직접 붙여주세요.`; setAdd(true);
   } finally { owlBusy = false; }
 }
 
